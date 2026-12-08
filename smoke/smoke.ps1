@@ -145,10 +145,18 @@ function Test-Window {
     if (-not $edge) { throw "the launcher opened no Edge window" }
     Say "Edge opened the app window (process $($edge.ProcessId)); closing it"
     Start-Sleep -Seconds 5  # let the page load, as a person would
-    # taskkill without /F asks the windows of that Edge (only the one the launcher started) to close
-    $PSNativeCommandUseErrorActionPreference = $false
-    taskkill /PID $edge.ProcessId /T | Out-Host
-    $PSNativeCommandUseErrorActionPreference = $true
+    # Close the window as a person would, when this session shows it; else end that Edge (only the
+    # one the launcher started) as a crash or Task Manager would.
+    $browser = Get-Process -Id $edge.ProcessId
+    Say "its main window: handle $($browser.MainWindowHandle), title '$($browser.MainWindowTitle)'"
+    if ($browser.MainWindowHandle -ne 0 -and $browser.CloseMainWindow()) {
+        Say "asked the window to close"
+    } else {
+        Say "this session shows no window to close: ending that Edge's processes"
+        $PSNativeCommandUseErrorActionPreference = $false
+        taskkill /F /T /PID $edge.ProcessId | Out-Null
+        $PSNativeCommandUseErrorActionPreference = $true
+    }
     if (-not $script:App.WaitForExit(20000)) { throw "the launcher still runs 20 seconds after its window closed" }
     Assert-NothingLeft 20
     Say "closing the window stopped the launcher and the app (exit $($script:App.ExitCode))"
