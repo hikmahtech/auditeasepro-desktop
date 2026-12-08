@@ -101,9 +101,7 @@ function Stop-AppHard {
     $deadline = (Get-Date).AddSeconds(30)
     do {
         Start-Sleep -Seconds 1
-        $left = @(Get-Process python*, pythonw* -ErrorAction SilentlyContinue | Where-Object {
-                $_.Path -and $_.Path.StartsWith($Install) -and $_.Id -ne $script:FakeAi.Id  # the stand-in AI server runs on the same Python
-            })
+        $left = @(Get-Process python*, pythonw* -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Install) })
         $listening = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
     } while (($left.Count -or $listening.Count) -and (Get-Date) -lt $deadline)
     if ($left.Count) { throw "still running after the launcher was killed: $($left | ForEach-Object { "$($_.Id) $($_.Path)" })" }
@@ -118,7 +116,8 @@ try {
 
     Say "install $Release"
     Install-App $current
-    $script:FakeAi = Start-Process -FilePath $Python -ArgumentList @("`"$Smoke`"", "fake-ai", "--ai-port", "8799") -PassThru -WindowStyle Hidden
+    # on the runner's own Python: one from the install folder would hold its files through the upgrade
+    $script:FakeAi = Start-Process -FilePath (Get-Command python).Source -ArgumentList @("`"$Smoke`"", "fake-ai", "--ai-port", "8799") -PassThru -WindowStyle Hidden
     Start-App
 
     foreach ($name in "setup", "signin", "audit", "pdf", "ai-on", "signin", "docx", "search", "backup", "record") {
