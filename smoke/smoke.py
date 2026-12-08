@@ -312,6 +312,16 @@ def kept(app, args):
         ok(f"the new version backed up first: {found[-1].name}")
 
 
+def mcp(app, args):
+    """The Claude Desktop extension's view: mcp.json points at this app, and its token reads the API.
+    The token is never printed."""
+    found = json.loads(Path(args.mcp).read_text(encoding="utf-8"))
+    if found.get("url") != app.base or not found.get("token"):
+        raise Failed(f"{args.mcp} points at {found.get('url')}, not {app.base}")
+    app.call("GET", "/api/v1/audits/", headers={"Authorization": f"Bearer {found['token']}"}, expect=(200,))
+    ok(f"mcp.json points at {app.base} and its token reads /api/v1/audits/")
+
+
 def folder(app, args):
     _, where = app.call("GET", "/api/desktop/backup")
     print(where["folder"])
@@ -375,6 +385,7 @@ STEPS = {
     "restored": restored,
     "kept": kept,
     "folder": folder,
+    "mcp": mcp,
 }
 
 
@@ -384,6 +395,7 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--ai-port", type=int, default=8799)
     parser.add_argument("--state", default="smoke-state.json")
+    parser.add_argument("--mcp", help="mcp: the path of mcp.json")
     parser.add_argument("--update-backup", action="store_true", help="kept: an update backup must exist")
     args = parser.parse_args(argv)
     if args.step == "fake-ai":

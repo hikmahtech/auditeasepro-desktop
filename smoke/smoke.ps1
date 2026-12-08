@@ -86,14 +86,12 @@ function Start-App {
         } catch { }
     }
     Say "the app answers on port $($script:Port)"
-    # the Claude Desktop extension finds the app through mcp.json (its token is not printed)
-    $mcp = Get-Content -Raw "$Data\mcp.json" | ConvertFrom-Json
-    if ($mcp.url -ne "http://127.0.0.1:$($script:Port)" -or -not $mcp.token) { throw "mcp.json does not point at the app: $($mcp.url)" }
 }
 
 function Step($Name, [switch] $UpdateBackup) {
     $extra = @()
     if ($UpdateBackup) { $extra += "--update-backup" }
+    if ($Name -eq "mcp") { $extra += @("--mcp", "$Data\mcp.json") }
     & $Python $Smoke $Name --port $script:Port --state $State @extra
 }
 
@@ -123,7 +121,7 @@ try {
     $script:FakeAi = Start-Process -FilePath (Get-Command python).Source -ArgumentList @("`"$Smoke`"", "fake-ai", "--ai-port", "8799") -PassThru -WindowStyle Hidden
     Start-App
 
-    foreach ($name in "setup", "signin", "audit", "pdf", "ai-on", "signin", "docx", "search", "backup", "record") {
+    foreach ($name in "setup", "mcp", "signin", "audit", "pdf", "ai-on", "signin", "docx", "search", "backup", "record") {
         Say $name
         Step $name
     }
@@ -135,6 +133,7 @@ try {
     $backup = (Get-Content -Raw $State | ConvertFrom-Json).backup
     & $Python $Launcher --restore $backup
     Step restored
+    Step mcp
 
     Say "kill the launcher"
     Stop-AppHard
@@ -151,6 +150,7 @@ try {
     Say "install $Release again"
     Install-App $current
     Start-App
+    Step mcp
     if ($older) { Step kept -UpdateBackup } else { Step kept }
     Stop-AppHard
 
