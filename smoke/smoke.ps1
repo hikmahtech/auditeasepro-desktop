@@ -144,10 +144,13 @@ function Test-Window {
     } while (-not $edge -and (Get-Date) -lt $deadline)
     if (-not $edge) { throw "the launcher opened no Edge window" }
     Say "Edge opened the app window (process $($edge.ProcessId)); closing it"
-    Start-Sleep -Seconds 5  # let the page load, as a person would
-    # Close the window as a person would, when this session shows it; else end that Edge (only the
-    # one the launcher started) as a crash or Task Manager would.
-    $browser = Get-Process -Id $edge.ProcessId
+    # Close the window as a person would, once it shows; if it never does in this session, end that
+    # Edge (only the one the launcher started) as a crash or Task Manager would.
+    $deadline = (Get-Date).AddSeconds(30)
+    do {
+        Start-Sleep -Seconds 1
+        $browser = Get-Process -Id $edge.ProcessId
+    } while ($browser.MainWindowHandle -eq 0 -and (Get-Date) -lt $deadline)
     Say "its main window: handle $($browser.MainWindowHandle), title '$($browser.MainWindowTitle)'"
     if ($browser.MainWindowHandle -ne 0 -and $browser.CloseMainWindow()) {
         Say "asked the window to close"
