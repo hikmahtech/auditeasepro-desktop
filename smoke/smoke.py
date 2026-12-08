@@ -164,10 +164,9 @@ def audits_named(app, name):
     return [row for row in found if row.get("name") == name]
 
 
-def report(app, path, view, kind):
-    """Start a report job on the worker, wait for it, and return the report's file (view: pdf or word)."""
-    audit_id = app.state["audit_id"]
-    _, job = app.call("POST", f"/api/audit_engagement/audit/{audit_id}/{path}", body={})
+def run_report(app, path):
+    """Start a report job on the worker (path: draftreport or report) and wait for it."""
+    _, job = app.call("POST", f"/api/audit_engagement/audit/{app.state['audit_id']}/{path}", body={})
 
     def finished():
         _, now = app.call("GET", f"/api/audit_engagement/report-jobs/{job['job_id']}/")
@@ -177,26 +176,68 @@ def report(app, path, view, kind):
 
     app.wait("the report job on the worker", finished, timeout=600)
     ok(f"the worker ran the {path} job")
-    query = urllib.parse.urlencode({"audit_id": audit_id, "view": view, "type": kind})
+
+
+def report_file(app, view, kind):
+    """The audit's report file (view: pdf or word; kind: draft_report_file or report_file), or None."""
+    query = urllib.parse.urlencode({"audit_id": app.state["audit_id"], "view": view, "type": kind})
     _, files = app.call("GET", f"/api/audit_engagement/audit/report_file/?{query}")
     files = files.get("results", files) if isinstance(files, dict) else files
-    document = files[0]["document"]["id"]
-    return app.call("GET", f"/api/system/documents/{document}/view/")[1]
+    document = files[0]["document"] if files else None
+    return app.call("GET", f"/api/system/documents/{document['id']}/view/")[1] if document else None
+
+
+def page_licence(app):
+    """The licence as the app writes it into its page (<script id="licence">, auditeasepro_be/urls.py):
+    plan, endsAt, state. The key itself is never in it."""
+    _, page = app.call("GET", "/", headers={"Accept": "text/html"})
+    found = re.search(rb'<script[^>]*\bid="licence"[^>]*>(.*?)</script>', page, re.S)
+    if not found:
+        raise Failed("the page carries no licence")
+    return json.loads(found[1])
+
+
+def pdf_text(content):
+    """A PDF's text, with no whitespace: WeasyPrint may place words apart without a space between them.
+    Read with the app's own pypdfium2."""
+    import pypdfium2 as pdfium
+
+    document = pdfium.PdfDocument(content)
+    return re.sub(r"\s+", "", "".join(page.get_textpage().get_text_range() for page in document))
 
 
 def pdf(app, args):
-    content = report(app, "draftreport", "pdf", "draft_report_file")
-    if not content.startswith(b"%PDF"):
-        raise Failed(f"the report is not a PDF: {content[:20]!r}")
+    run_report(app, "draftreport")
+    content = report_file(app, "pdf", "draft_report_file")
+    if not content or not content.startswith(b"%PDF"):
+        raise Failed(f"the report is not a PDF: {(content or b'')[:20]!r}")
     app.state_file.with_suffix(".pdf").write_bytes(content)  # the docx step has the reader read it back
     ok(f"the PDF report renders ({len(content)} bytes, starts with %PDF)")
 
 
 def word(app, args):
-    """The final report's Word copy (python-docx, audit_engagement/report_docx.py): sign off, publish
-    the final report, and open its .docx as Word would, a zip holding word/document.xml."""
+    """The final report: sign off and publish it. Its Word copy (python-docx, audit_engagement/report_docx.py)
+    is Professional only (#341). On a pro key the .docx opens as Word would, a zip holding
+    word/document.xml. On the free personal key there is no Word copy, and the PDF's pages say the
+    report is not for commercial use and whose licence made it (audit_engagement/reports.py)."""
+    plan = page_licence(app).get("plan")  # none before release 2026.12.2: every key made a Word copy then
     app.call("POST", f"/api/audit_engagement/audit/{app.state['audit_id']}/signoff/", body={"comment": "smoke"})
-    content = report(app, "report", "word", "report_file")
+    run_report(app, "report")
+    if plan == "personal":
+        if report_file(app, "word", "report_file") is not None:
+            raise Failed("the free personal key made a Word copy of the final report")
+        content = report_file(app, "pdf", "report_file")
+        if not content or not content.startswith(b"%PDF"):
+            raise Failed(f"the final report is not a PDF: {(content or b'')[:20]!r}")
+        text = pdf_text(content)
+        for line in ("not for commercial use", f"Licensed to {EMAIL}"):
+            if re.sub(r"\s+", "", line) not in text:
+                raise Failed(f"the final report's PDF does not say {line!r}")
+        ok(f"personal key: no Word copy, and the final PDF ({len(content)} bytes) names the licence")
+        return
+    content = report_file(app, "word", "report_file")
+    if content is None:
+        raise Failed(f"the {plan or 'older'} licence made no Word copy of the final report")
     try:
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             body = archive.read("word/document.xml").decode("utf-8")
@@ -204,7 +245,7 @@ def word(app, args):
         raise Failed(f"the final report's .docx does not open: {error}")
     if AUDIT not in body:
         raise Failed(f"the final report's .docx does not name the audit {AUDIT!r}")
-    ok(f"the final report's .docx opens ({len(content)} bytes) and names the audit")
+    ok(f"{plan or 'older'} licence: the final report's .docx opens ({len(content)} bytes) and names the audit")
 
 
 def runtime(app, args):
