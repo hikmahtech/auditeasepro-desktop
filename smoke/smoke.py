@@ -184,6 +184,7 @@ def pdf(app, args):
     _, content = app.call("GET", f"/api/system/documents/{document}/view/")
     if not content.startswith(b"%PDF"):
         raise Failed(f"the report is not a PDF: {content[:20]!r}")
+    app.state_file.with_suffix(".pdf").write_bytes(content)  # the docx step has the reader read it back
     ok(f"the PDF report renders ({len(content)} bytes, starts with %PDF)")
 
 
@@ -226,16 +227,17 @@ def docx_bytes(text):
     return buffer.getvalue()
 
 
-def multipart(fields, filename, content):
+DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def multipart(fields, filename, content, kind):
     boundary = uuid.uuid4().hex
     parts = []
     for name, value in fields.items():
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
     parts.append(
         f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-        "Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\n\r\n".encode()
-        + content
-        + b"\r\n"
+        f"Content-Type: {kind}\r\n\r\n".encode() + content + b"\r\n"
     )
     parts.append(f"--{boundary}--\r\n".encode())
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
@@ -247,17 +249,23 @@ def docx(app, args):
         return (now.get("documents") or {}).get("counts") or {}
 
     before = documents()
-    raw, kind = multipart({"audit_id": app.state["audit_id"]}, "smoke-evidence.docx", docx_bytes(PHRASE))
-    app.call("POST", "/api/audit_engagement/auditfile/", raw=raw, content_type=kind)
+    # the .docx, and the PDF report the pdf step saved (PDFs are read with pypdfium2)
+    report = app.state_file.with_suffix(".pdf").read_bytes()
+    for name, content, kind in [
+        ("smoke-evidence.docx", docx_bytes(PHRASE), DOCX),
+        ("smoke-report.pdf", report, "application/pdf"),
+    ]:
+        raw, form = multipart({"audit_id": app.state["audit_id"]}, name, content, kind)
+        app.call("POST", "/api/audit_engagement/auditfile/", raw=raw, content_type=form)
 
     def read():
         counts = documents()
         if counts.get("failed", 0) > before.get("failed", 0):
-            raise Failed(f"the document reader failed on the .docx: {counts}")
-        return counts if counts.get("done", 0) > before.get("done", 0) else None
+            raise Failed(f"the document reader failed on the .docx or the PDF: {counts}")
+        return counts if counts.get("done", 0) >= before.get("done", 0) + 2 else None
 
-    counts = app.wait("the worker to read the .docx in the sandbox", read, timeout=300)
-    ok(f"the .docx was read through the document reader on the worker ({counts})")
+    counts = app.wait("the worker to read the .docx and the PDF in the sandbox", read, timeout=300)
+    ok(f"the .docx and the PDF were read through the document reader on the worker ({counts})")
 
 
 def search(app, args):
