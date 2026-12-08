@@ -1,0 +1,49 @@
+# Installs one release's Windows installer on a clean Windows machine and uses the app as a person
+# would (smoke/smoke.ps1). The product repo's windows.yml starts it after it uploads a build; it can
+# also be run by hand: Actions > smoke > Run workflow, with the release's tag (a draft is fine).
+name: smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: The release to test (its tag; a draft is fine)
+        required: true
+      previous:
+        description: An older release to upgrade from (optional)
+        required: false
+        default: ""
+  repository_dispatch:
+    types: [smoke]
+
+permissions:
+  contents: write  # the job's token reads draft releases only with write access
+
+concurrency:
+  group: smoke-${{ inputs.release || github.event.client_payload.release }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install and use the app
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AEP_SMOKE_KEY: ${{ secrets.AEP_SMOKE_KEY }}
+          RELEASE: ${{ inputs.release || github.event.client_payload.release }}
+          PREVIOUS: ${{ inputs.previous || github.event.client_payload.previous }}
+        run: ./smoke/smoke.ps1 -Release $env:RELEASE -Previous $env:PREVIOUS
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs
+          path: C:\smoke-logs
+          if-no-files-found: ignore
+          retention-days: 14
