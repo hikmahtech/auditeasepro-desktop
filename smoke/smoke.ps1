@@ -101,7 +101,9 @@ function Stop-AppHard {
     $deadline = (Get-Date).AddSeconds(30)
     do {
         Start-Sleep -Seconds 1
-        $left = @(Get-Process python*, pythonw* -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Install) })
+        $left = @(Get-Process python*, pythonw* -ErrorAction SilentlyContinue | Where-Object {
+                $_.Path -and $_.Path.StartsWith($Install) -and $_.Id -ne $script:FakeAi.Id  # the stand-in AI server runs on the same Python
+            })
         $listening = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
     } while (($left.Count -or $listening.Count) -and (Get-Date) -lt $deadline)
     if ($left.Count) { throw "still running after the launcher was killed: $($left | ForEach-Object { "$($_.Id) $($_.Path)" })" }
@@ -109,14 +111,14 @@ function Stop-AppHard {
     Say "killed the launcher: no Python from the install folder is left and port 8765 is free"
 }
 
-$fakeAi = $null
+$script:FakeAi = $null
 try {
     $current = Get-Installer $Release
     $older = if ($Previous) { Get-Installer $Previous } else { $null }
 
     Say "install $Release"
     Install-App $current
-    $fakeAi = Start-Process -FilePath $Python -ArgumentList @("`"$Smoke`"", "fake-ai", "--ai-port", "8799") -PassThru -WindowStyle Hidden
+    $script:FakeAi = Start-Process -FilePath $Python -ArgumentList @("`"$Smoke`"", "fake-ai", "--ai-port", "8799") -PassThru -WindowStyle Hidden
     Start-App
 
     foreach ($name in "setup", "signin", "audit", "pdf", "ai-on", "signin", "docx", "search", "backup", "record") {
@@ -163,7 +165,7 @@ try {
 
     Say "ALL STEPS PASSED"
 } finally {
-    if ($fakeAi -and -not $fakeAi.HasExited) { Stop-Process -Id $fakeAi.Id -Force }
+    if ($script:FakeAi -and -not $script:FakeAi.HasExited) { Stop-Process -Id $script:FakeAi.Id -Force }
     if ($script:App -and -not $script:App.HasExited) { Stop-Process -Id $script:App.Id -Force }
     if (Test-Path "$Data\logs") { Copy-Item -Recurse -Force "$Data\logs" "$Logs\app-logs" }
     Get-ChildItem $Data -Filter "*.log" -ErrorAction SilentlyContinue | Copy-Item -Destination $Logs
