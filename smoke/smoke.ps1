@@ -1,15 +1,15 @@
 # The Windows smoke test (windows/README.md). On a clean Windows runner: install the release as a
-# person would, use the app through its API, restore a backup, kill it, upgrade and uninstall. Any
-# failed step stops the job. smoke.py makes the calls; it runs on the app's own Python.
+# person would, check what was installed, use the app through its API, restore a backup, open and
+# close its window, kill it, upgrade and uninstall. Any failed step stops the job. smoke.py makes the
+# calls; it runs on the app's own Python.
 #
-#   smoke.ps1 -Release <tag> [-Previous <tag>]     (GH_TOKEN reads the releases, drafts too)
+#   smoke.ps1 -Current <folder> [-Previous <folder>]   each folder: an installer and its .sha256
 #
 # The licence key comes in AEP_SMOKE_KEY and is never printed.
 
 param(
-    [Parameter(Mandatory = $true)] [string] $Release,
-    [string] $Previous = "",
-    [string] $Repo = $env:GITHUB_REPOSITORY
+    [Parameter(Mandatory = $true)] [string] $Current,
+    [string] $Previous = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -44,12 +44,9 @@ Set-ItemProperty -Path $folders -Name Personal -Value $Documents
 
 function Say($text) { Write-Host "== $text" }
 
-function Get-Installer($Tag) {
-    $folder = "C:\smoke\download\$Tag"
-    New-Item -ItemType Directory -Force $folder | Out-Null
-    gh release download $Tag -R $Repo -p "*-setup.exe" -p "*-setup.exe.sha256" -D $folder --clobber | Out-Host
-    $exe = Get-ChildItem $folder -Filter "*-setup.exe" | Select-Object -First 1
-    if (-not $exe) { throw "release $Tag has no installer" }
+function Get-Installer($Folder) {
+    $exe = Get-ChildItem $Folder -Filter "*-setup.exe" | Select-Object -First 1
+    if (-not $exe) { throw "no installer in $Folder" }
     $want = (Get-Content -Raw "$($exe.FullName).sha256").Trim().Split(" ")[0].ToLower()
     $got = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
     if ($got -ne $want) { throw "$($exe.Name): SHA-256 $got, expected $want" }
@@ -66,11 +63,12 @@ function Install-App($Exe) {
     Say "installed $name in $Install"
 }
 
-function Start-App {
+function Start-App([switch] $Window) {
     $script:Starts += 1
     $script:Port = 0
     $out = "$Logs\launcher-$($script:Starts).txt"
-    $script:App = Start-Process -FilePath $Python -ArgumentList @("`"$Launcher`"", "--no-window") -PassThru `
+    $arguments = if ($Window) { @("`"$Launcher`"") } else { @("`"$Launcher`"", "--no-window") }
+    $script:App = Start-Process -FilePath $Python -ArgumentList $arguments -PassThru `
         -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError "$out.err"
     $deadline = (Get-Date).AddSeconds(300)
     while (-not $script:Port) {
@@ -88,6 +86,39 @@ function Start-App {
     Say "the app answers on port $($script:Port)"
 }
 
+function Test-Installed {
+    # What the installer put down: the app as bytecode, no tests or test data, nothing secret.
+    $app = "$Install\app\"
+    $files = @(Get-ChildItem -Recurse -File $app | ForEach-Object { $_.FullName.Substring($app.Length) })
+    $files | Set-Content "$Logs\installed-app-files.txt"
+    $source = @($files | Where-Object { $_ -like "*.py" -and $_ -notin @("manage.py", "ai\winjob.py", "ai\sandbox_site\sitecustomize.py") })
+    if ($source) { throw "source files were installed: $($source | Select-Object -First 5)" }
+    $dev = @($files | Where-Object {
+            $_ -match '^(ai\\eval|ai\\fixtures|system\\helpers\\testdata)\\' -or $_ -match '(^|\\)tests\\' -or
+            $_ -match '(^|\\)(test_[^\\]*|conftest|tests)\.pyc?$'
+        })
+    if ($dev) { throw "test or evaluation files were installed: $($dev | Select-Object -First 5)" }
+    $secret = @(Get-ChildItem -Recurse -File $Install | Where-Object {
+            $_.Name -like ".env*" -or $_.Name -like "*.sqlite3*" -or $_.Name -in @("secret.key", "licence.key", "mcp.json", "ai.json")
+        })
+    if ($secret) { throw "files that must never ship were installed: $($secret.FullName)" }
+    $compiled = @($files | Where-Object { $_ -like "*.pyc" }).Count
+    if ($compiled -lt 100) { throw "only $compiled .pyc files in $app" }
+    if (-not (Test-Path "$Install\THIRD-PARTY-NOTICES.txt")) { throw "no THIRD-PARTY-NOTICES.txt in $Install" }
+    Say "installed: $($files.Count) app files, $compiled of them bytecode, 3 sources; no tests, test data or secrets"
+}
+
+function Assert-NothingLeft($Within) {
+    $deadline = (Get-Date).AddSeconds($Within)
+    do {
+        Start-Sleep -Seconds 1
+        $left = @(Get-Process python*, pythonw* -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Install) })
+        $listening = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
+    } while (($left.Count -or $listening.Count) -and (Get-Date) -lt $deadline)
+    if ($left.Count) { throw "still running: $($left | ForEach-Object { "$($_.Id) $($_.Path)" })" }
+    if ($listening.Count) { throw "port 8765 is still taken" }
+}
+
 function Step($Name, [switch] $UpdateBackup) {
     $extra = @()
     if ($UpdateBackup) { $extra += "--update-backup" }
@@ -99,24 +130,38 @@ function Stop-AppHard {
     # what Task Manager's End task or a crash does: the launcher gets no chance to clean up. Its Job
     # Object must take the web server and the worker down with it.
     Stop-Process -Id $script:App.Id -Force
-    $deadline = (Get-Date).AddSeconds(30)
+    Assert-NothingLeft 30
+    Say "killed the launcher: no Python from the install folder is left and port 8765 is free"
+}
+
+function Test-Window {
+    # The Start menu's way: the launcher opens Edge in app mode, and closing that window stops the app.
+    Start-App -Window
+    $deadline = (Get-Date).AddSeconds(60)
     do {
         Start-Sleep -Seconds 1
-        $left = @(Get-Process python*, pythonw* -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Install) })
-        $listening = @(Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)
-    } while (($left.Count -or $listening.Count) -and (Get-Date) -lt $deadline)
-    if ($left.Count) { throw "still running after the launcher was killed: $($left | ForEach-Object { "$($_.Id) $($_.Path)" })" }
-    if ($listening.Count) { throw "port 8765 is still taken after the launcher was killed" }
-    Say "killed the launcher: no Python from the install folder is left and port 8765 is free"
+        $edge = Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" | Where-Object { $_.ParentProcessId -eq $script:App.Id } | Select-Object -First 1
+    } while (-not $edge -and (Get-Date) -lt $deadline)
+    if (-not $edge) { throw "the launcher opened no Edge window" }
+    Say "Edge opened the app window (process $($edge.ProcessId)); closing it"
+    Start-Sleep -Seconds 5  # let the page load, as a person would
+    # taskkill without /F asks the windows of that Edge (only the one the launcher started) to close
+    $PSNativeCommandUseErrorActionPreference = $false
+    taskkill /PID $edge.ProcessId /T | Out-Host
+    $PSNativeCommandUseErrorActionPreference = $true
+    if (-not $script:App.WaitForExit(20000)) { throw "the launcher still runs 20 seconds after its window closed" }
+    Assert-NothingLeft 20
+    Say "closing the window stopped the launcher and the app (exit $($script:App.ExitCode))"
 }
 
 $script:FakeAi = $null
 try {
-    $current = Get-Installer $Release
-    $older = if ($Previous) { Get-Installer $Previous } else { $null }
+    $current = Get-Installer $Current
+    $older = if ($Previous -and (Test-Path $Previous)) { Get-Installer $Previous } else { $null }
 
-    Say "install $Release"
+    Say "install $(Split-Path -Leaf $current)"
     Install-App $current
+    Test-Installed
     # on the runner's own Python: one from the install folder would hold its files through the upgrade
     $script:FakeAi = Start-Process -FilePath (Get-Command python).Source -ArgumentList @("`"$Smoke`"", "fake-ai", "--ai-port", "8799") -PassThru -WindowStyle Hidden
     Start-App
@@ -138,8 +183,11 @@ try {
     Say "kill the launcher"
     Stop-AppHard
 
+    Say "open the app in its window, then close the window"
+    Test-Window
+
     if ($older) {
-        Say "install $Previous over it, start, stop"
+        Say "install $(Split-Path -Leaf $older) over it, start, stop"
         Install-App $older
         Start-App
         Step kept -UpdateBackup
@@ -147,7 +195,7 @@ try {
     } else {
         Say "no previous release given: the upgrade is tested by installing this one again"
     }
-    Say "install $Release again"
+    Say "install $(Split-Path -Leaf $current) again"
     Install-App $current
     Start-App
     Step mcp
