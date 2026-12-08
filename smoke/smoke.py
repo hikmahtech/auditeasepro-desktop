@@ -9,10 +9,10 @@ fails with a message and a non-zero exit. Standard library only: it runs on the 
 
 The licence key comes from the environment (AEP_SMOKE_KEY) and is never printed.
 
-`fake-ai` serves a stand-in for an OpenAI-compatible AI server: chat answers and embeddings made
-from the words of the text, so search by meaning finds a document by its words. It lets the smoke
-turn AI on (which restarts the app), read a .docx through the document reader and search by meaning
-without any AI service.
+`fake-ai` serves a stand-in for an OpenAI-compatible AI server's chat. It lets the smoke turn AI on
+(which restarts the app) without any AI service. Search by meaning runs on the local embedding model
+installed with the app (no embed_model is named), as it does for a person: the .docx is read through
+the document reader and found by its words.
 """
 
 import argparse
@@ -193,7 +193,6 @@ def ai_on(app, args):
         "provider": "openai_compatible",
         "endpoint": endpoint,
         "model_smart": "smoke-chat",
-        "embed_model": "smoke-embed",
     }
     _, answer = app.call("PUT", "/api/desktop/ai", body=body)
     if answer != {"restart": True}:
@@ -270,7 +269,7 @@ def search(app, args):
         return hits or None
 
     hits = app.wait("search by meaning to find the .docx", found, timeout=300, every=5)
-    ok(f"search by meaning found the .docx (score {hits[0].get('score')})")
+    ok(f"search by meaning on the local model found the .docx (score {hits[0].get('score')})")
 
 
 def backup(app, args):
