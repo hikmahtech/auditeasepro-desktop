@@ -68,24 +68,27 @@ function Install-App($Exe) {
 
 function Start-App {
     $script:Starts += 1
+    $script:Port = 0
     $out = "$Logs\launcher-$($script:Starts).txt"
     $script:App = Start-Process -FilePath $Python -ArgumentList @("`"$Launcher`"", "--no-window") -PassThru `
         -WindowStyle Hidden -RedirectStandardOutput $out -RedirectStandardError "$out.err"
     $deadline = (Get-Date).AddSeconds(300)
-    while ((Get-Date) -lt $deadline) {
+    while (-not $script:Port) {
+        if ((Get-Date) -gt $deadline) { throw "the app did not answer within 300 seconds" }
         if ($script:App.HasExited) { throw "the launcher stopped (exit $($script:App.ExitCode)); see $out" }
+        Start-Sleep -Seconds 2
         try {
             $running = Get-Content -Raw "$Data\running.json" | ConvertFrom-Json
             if ($running.pid -eq $script:App.Id) {
                 Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:$($running.port)/api/health/" | Out-Null
                 $script:Port = $running.port
-                Say "the app answers on port $($script:Port)"
-                return
             }
         } catch { }
-        Start-Sleep -Seconds 2
     }
-    throw "the app did not answer within 300 seconds"
+    Say "the app answers on port $($script:Port)"
+    # the Claude Desktop extension finds the app through mcp.json (its token is not printed)
+    $mcp = Get-Content -Raw "$Data\mcp.json" | ConvertFrom-Json
+    if ($mcp.url -ne "http://127.0.0.1:$($script:Port)" -or -not $mcp.token) { throw "mcp.json does not point at the app: $($mcp.url)" }
 }
 
 function Step($Name, [switch] $UpdateBackup) {
