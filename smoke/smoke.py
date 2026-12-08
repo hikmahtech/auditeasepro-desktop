@@ -164,9 +164,10 @@ def audits_named(app, name):
     return [row for row in found if row.get("name") == name]
 
 
-def pdf(app, args):
+def report(app, path, view, kind):
+    """Start a report job on the worker, wait for it, and return the report's file (view: pdf or word)."""
     audit_id = app.state["audit_id"]
-    _, job = app.call("POST", f"/api/audit_engagement/audit/{audit_id}/draftreport", body={})
+    _, job = app.call("POST", f"/api/audit_engagement/audit/{audit_id}/{path}", body={})
 
     def finished():
         _, now = app.call("GET", f"/api/audit_engagement/report-jobs/{job['job_id']}/")
@@ -175,17 +176,58 @@ def pdf(app, args):
         return now if now["status"] == "done" else None
 
     app.wait("the report job on the worker", finished, timeout=600)
-    ok("the worker ran the report job")
-    _, files = app.call(
-        "GET", f"/api/audit_engagement/audit/report_file/?audit_id={audit_id}&view=pdf&type=draft_report_file"
-    )
+    ok(f"the worker ran the {path} job")
+    query = urllib.parse.urlencode({"audit_id": audit_id, "view": view, "type": kind})
+    _, files = app.call("GET", f"/api/audit_engagement/audit/report_file/?{query}")
     files = files.get("results", files) if isinstance(files, dict) else files
     document = files[0]["document"]["id"]
-    _, content = app.call("GET", f"/api/system/documents/{document}/view/")
+    return app.call("GET", f"/api/system/documents/{document}/view/")[1]
+
+
+def pdf(app, args):
+    content = report(app, "draftreport", "pdf", "draft_report_file")
     if not content.startswith(b"%PDF"):
         raise Failed(f"the report is not a PDF: {content[:20]!r}")
     app.state_file.with_suffix(".pdf").write_bytes(content)  # the docx step has the reader read it back
     ok(f"the PDF report renders ({len(content)} bytes, starts with %PDF)")
+
+
+def word(app, args):
+    """The final report's Word copy (python-docx, audit_engagement/report_docx.py): sign off, publish
+    the final report, and open its .docx as Word would, a zip holding word/document.xml."""
+    app.call("POST", f"/api/audit_engagement/audit/{app.state['audit_id']}/signoff/", body={"comment": "smoke"})
+    content = report(app, "report", "word", "report_file")
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            body = archive.read("word/document.xml").decode("utf-8")
+    except (zipfile.BadZipFile, KeyError) as error:
+        raise Failed(f"the final report's .docx does not open: {error}")
+    if AUDIT not in body:
+        raise Failed(f"the final report's .docx does not name the audit {AUDIT!r}")
+    ok(f"the final report's .docx opens ({len(content)} bytes) and names the audit")
+
+
+def runtime(app, args):
+    """ONNX Runtime (local embeddings) loads, with the C++ runtime installed next to python.exe (#338)
+    rather than one Windows or another program put in System32. Needs no running app."""
+    import ctypes
+    from ctypes import wintypes
+
+    import onnxruntime  # noqa: F401
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetModuleHandleW.argtypes, kernel.GetModuleHandleW.restype = [wintypes.LPCWSTR], wintypes.HMODULE
+    kernel.GetModuleFileNameW.argtypes = [wintypes.HMODULE, wintypes.LPWSTR, wintypes.DWORD]
+    here = os.path.normcase(os.path.dirname(sys.executable))
+    for name in ("msvcp140.dll", "msvcp140_1.dll"):
+        handle = kernel.GetModuleHandleW(name)
+        if not handle:
+            raise Failed(f"importing onnxruntime did not load {name}")
+        path = ctypes.create_unicode_buffer(1024)
+        kernel.GetModuleFileNameW(handle, path, 1024)
+        if os.path.normcase(os.path.dirname(path.value)) != here:
+            raise Failed(f"{name} was loaded from {path.value}, not from {here}")
+    ok(f"onnxruntime imports, with msvcp140.dll and msvcp140_1.dll from {here}")
 
 
 def ai_on(app, args):
@@ -384,6 +426,8 @@ STEPS = {
     "signin": signin,
     "audit": audit,
     "pdf": pdf,
+    "word": word,
+    "runtime": runtime,
     "ai-on": ai_on,
     "docx": docx,
     "search": search,

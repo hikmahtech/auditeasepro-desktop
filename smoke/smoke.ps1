@@ -173,11 +173,12 @@ try {
     Say "install $(Split-Path -Leaf $current)"
     Install-App $current
     Test-Installed
+    Step runtime
     # on the runner's own Python: one from the install folder would hold its files through the upgrade
     $script:FakeAi = Start-Process -FilePath (Get-Command python).Source -ArgumentList @("`"$Smoke`"", "fake-ai", "--ai-port", "8799") -PassThru -WindowStyle Hidden
     Start-App
 
-    foreach ($name in "setup", "mcp", "signin", "audit", "pdf", "ai-on", "signin", "docx", "search", "backup", "record") {
+    foreach ($name in "setup", "mcp", "signin", "audit", "pdf", "ai-on", "signin", "docx", "search", "word", "backup", "record") {
         Say $name
         Step $name
     }
