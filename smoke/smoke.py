@@ -189,7 +189,12 @@ def pdf(app, args):
 
 def ai_on(app, args):
     endpoint = f"http://127.0.0.1:{args.ai_port}/v1"
-    body = {"provider": "openai_compatible", "endpoint": endpoint, "model_smart": "smoke-chat", "embed_model": "smoke-embed"}
+    body = {
+        "provider": "openai_compatible",
+        "endpoint": endpoint,
+        "model_smart": "smoke-chat",
+        "embed_model": "smoke-embed",
+    }
     _, answer = app.call("PUT", "/api/desktop/ai", body=body)
     if answer != {"restart": True}:
         raise Failed(f"the AI form should ask for a restart: {answer}")
@@ -258,7 +263,9 @@ def docx(app, args):
 
 def search(app, args):
     def found():
-        _, answer = app.call("GET", "/api/search/?" + urllib.parse.urlencode({"q": PHRASE, "mode": "meaning", "type": "documents"}))
+        _, answer = app.call(
+            "GET", "/api/search/?" + urllib.parse.urlencode({"q": PHRASE, "mode": "meaning", "type": "documents"})
+        )
         hits = [row for row in answer.get("results", []) if row.get("title") == "smoke-evidence.docx"]
         return hits or None
 

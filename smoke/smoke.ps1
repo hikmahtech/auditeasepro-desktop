@@ -15,6 +15,9 @@ param(
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true  # a program's non-zero exit stops the script too
 $ProgressPreference = "SilentlyContinue"
+# Python's output in UTF-8, read as UTF-8: the paths below are not ASCII
+$env:PYTHONUTF8 = "1"
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
 # Paths with a space and an accented letter, as many people's are: C:\smoke\Donnees Jose with the e's
 # accented. This file stays ASCII; [char]0xE9 is the accented e.
