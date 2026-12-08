@@ -5,7 +5,8 @@
 #
 #   smoke.ps1 -Current <folder> [-Previous <folder>]   each folder: an installer and its .sha256
 #
-# The licence key comes in AEP_SMOKE_KEY and is never printed.
+# The licence keys come in AEP_SMOKE_KEY (the free personal key) and AEP_SMOKE_PRO_KEY (Professional,
+# pasted after the personal checks) and are never printed.
 
 param(
     [Parameter(Mandatory = $true)] [string] $Current,
@@ -178,7 +179,7 @@ try {
     $script:FakeAi = Start-Process -FilePath (Get-Command python).Source -ArgumentList @("`"$Smoke`"", "fake-ai", "--ai-port", "8799") -PassThru -WindowStyle Hidden
     Start-App
 
-    foreach ($name in "setup", "mcp", "signin", "audit", "pdf", "ai-on", "signin", "docx", "search", "word", "backup", "record") {
+    foreach ($name in "setup", "mcp", "signin", "audit", "pdf", "ai-on", "signin", "docx", "search", "word", "pro", "backup", "record") {
         Say $name
         Step $name
     }

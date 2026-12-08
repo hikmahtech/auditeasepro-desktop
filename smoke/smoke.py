@@ -7,7 +7,8 @@ smoke.ps1 installs and starts the app and calls one step at a time:
 Steps keep what later steps need (the token, ids, the backup's name) in the state file. Each step
 fails with a message and a non-zero exit. Standard library only: it runs on the app's own Python.
 
-The licence key comes from the environment (AEP_SMOKE_KEY) and is never printed.
+The licence keys come from the environment and are never printed: AEP_SMOKE_KEY, the free personal key
+the app is set up with, and AEP_SMOKE_PRO_KEY, a Professional key pasted later (the `pro` step).
 
 `fake-ai` serves a stand-in for an OpenAI-compatible AI server's chat. It lets the smoke turn AI on
 (which restarts the app) without any AI service. Search by meaning runs on the local embedding model
@@ -37,6 +38,7 @@ PASSWORD = "Smoke-test-only-" + "x7Q2pL9v"  # a throwaway install on a throwaway
 PHRASE = "petty cash reconciliation for the smoke check"
 AUDIT = "Smoke audit"
 AFTER_BACKUP = "Smoke audit after backup"
+AUDIT_PRO = "Smoke audit on Professional"
 
 
 class Failed(Exception):
@@ -164,9 +166,9 @@ def audits_named(app, name):
     return [row for row in found if row.get("name") == name]
 
 
-def run_report(app, path):
+def run_report(app, path, audit=None):
     """Start a report job on the worker (path: draftreport or report) and wait for it."""
-    _, job = app.call("POST", f"/api/audit_engagement/audit/{app.state['audit_id']}/{path}", body={})
+    _, job = app.call("POST", f"/api/audit_engagement/audit/{audit or app.state['audit_id']}/{path}", body={})
 
     def finished():
         _, now = app.call("GET", f"/api/audit_engagement/report-jobs/{job['job_id']}/")
@@ -178,9 +180,9 @@ def run_report(app, path):
     ok(f"the worker ran the {path} job")
 
 
-def report_file(app, view, kind):
+def report_file(app, view, kind, audit=None):
     """The audit's report file (view: pdf or word; kind: draft_report_file or report_file), or None."""
-    query = urllib.parse.urlencode({"audit_id": app.state["audit_id"], "view": view, "type": kind})
+    query = urllib.parse.urlencode({"audit_id": audit or app.state["audit_id"], "view": view, "type": kind})
     _, files = app.call("GET", f"/api/audit_engagement/audit/report_file/?{query}")
     files = files.get("results", files) if isinstance(files, dict) else files
     document = files[0]["document"] if files else None
@@ -206,6 +208,35 @@ def pdf_text(content):
     return re.sub(r"\s+", "", "".join(page.get_textpage().get_text_range() for page in document))
 
 
+# what a report made on the free personal key says at the foot of every page (audit_engagement/reports.py)
+PERSONAL_LINES = ("not for commercial use", f"Licensed to {EMAIL}")
+
+
+def publish(app, audit):
+    """Sign off and publish the audit's final report; its PDF's text (pdf_text)."""
+    app.call("POST", f"/api/audit_engagement/audit/{audit}/signoff/", body={"comment": "smoke"})
+    run_report(app, "report", audit)
+    content = report_file(app, "pdf", "report_file", audit)
+    if not content or not content.startswith(b"%PDF"):
+        raise Failed(f"the final report is not a PDF: {(content or b'')[:20]!r}")
+    return pdf_text(content)
+
+
+def word_copy(app, audit, name, licence):
+    """Open the final report's Word copy as Word would, a zip holding word/document.xml naming the audit."""
+    content = report_file(app, "word", "report_file", audit)
+    if content is None:
+        raise Failed(f"the {licence} licence made no Word copy of the final report")
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            body = archive.read("word/document.xml").decode("utf-8")
+    except (zipfile.BadZipFile, KeyError) as error:
+        raise Failed(f"the final report's .docx does not open: {error}")
+    if name not in body:
+        raise Failed(f"the final report's .docx does not name the audit {name!r}")
+    ok(f"{licence} licence: the final report's .docx opens ({len(content)} bytes) and names the audit")
+
+
 def pdf(app, args):
     run_report(app, "draftreport")
     content = report_file(app, "pdf", "draft_report_file")
@@ -217,35 +248,47 @@ def pdf(app, args):
 
 def word(app, args):
     """The final report: sign off and publish it. Its Word copy (python-docx, audit_engagement/report_docx.py)
-    is Professional only (#341). On a pro key the .docx opens as Word would, a zip holding
-    word/document.xml. On the free personal key there is no Word copy, and the PDF's pages say the
-    report is not for commercial use and whose licence made it (audit_engagement/reports.py)."""
+    is Professional only (#341). On the free personal key there is no Word copy, and the PDF's pages say
+    the report is not for commercial use and whose licence made it. On any other key there is a Word copy."""
     plan = page_licence(app).get("plan")  # none before release 2026.12.2: every key made a Word copy then
-    app.call("POST", f"/api/audit_engagement/audit/{app.state['audit_id']}/signoff/", body={"comment": "smoke"})
-    run_report(app, "report")
-    if plan == "personal":
-        if report_file(app, "word", "report_file") is not None:
-            raise Failed("the free personal key made a Word copy of the final report")
-        content = report_file(app, "pdf", "report_file")
-        if not content or not content.startswith(b"%PDF"):
-            raise Failed(f"the final report is not a PDF: {(content or b'')[:20]!r}")
-        text = pdf_text(content)
-        for line in ("not for commercial use", f"Licensed to {EMAIL}"):
-            if re.sub(r"\s+", "", line) not in text:
-                raise Failed(f"the final report's PDF does not say {line!r}")
-        ok(f"personal key: no Word copy, and the final PDF ({len(content)} bytes) names the licence")
+    text = publish(app, app.state["audit_id"])
+    if plan != "personal":
+        return word_copy(app, app.state["audit_id"], AUDIT, plan or "older")
+    if report_file(app, "word", "report_file") is not None:
+        raise Failed("the free personal key made a Word copy of the final report")
+    for line in PERSONAL_LINES:
+        if re.sub(r"\s+", "", line) not in text:
+            raise Failed(f"the final report's PDF does not say {line!r}")
+    ok("personal key: no Word copy, and the final PDF names the licence")
+
+
+def pro(app, args):
+    """Buying Professional after the free key (#341): the person pastes the new key in Settings, General
+    (PUT /api/desktop/licence), and it counts at once, with no reinstall or restart. A new audit's final
+    report then has a Word copy, and its PDF no free-licence line. A published report is not made again
+    (workflow.check_publishable), so this is a second audit. The key comes from the environment
+    (AEP_SMOKE_PRO_KEY) and is never printed."""
+    if page_licence(app).get("plan") is None:
+        ok("a release before licence plans: there is no Professional key to paste")
         return
-    content = report_file(app, "word", "report_file")
-    if content is None:
-        raise Failed(f"the {plan or 'older'} licence made no Word copy of the final report")
-    try:
-        with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            body = archive.read("word/document.xml").decode("utf-8")
-    except (zipfile.BadZipFile, KeyError) as error:
-        raise Failed(f"the final report's .docx does not open: {error}")
-    if AUDIT not in body:
-        raise Failed(f"the final report's .docx does not name the audit {AUDIT!r}")
-    ok(f"{plan or 'older'} licence: the final report's .docx opens ({len(content)} bytes) and names the audit")
+    key = os.environ.get("AEP_SMOKE_PRO_KEY", "").strip()
+    if not key:
+        raise Failed("AEP_SMOKE_PRO_KEY is not set")
+    _, answer = app.call("PUT", "/api/desktop/licence", body={"key": key})
+    now = {name: answer.get(name) for name in ("plan", "state", "ends_at")}
+    if now != {"plan": "pro", "state": "active", "ends_at": None}:
+        raise Failed(f"the Professional key was not taken: {now}")
+    page = page_licence(app)
+    if page.get("plan") != "pro" or page.get("endsAt") is not None:
+        raise Failed(f"the page does not show the Professional licence: plan {page.get('plan')!r}")
+    ok("pasted the Professional key in Settings: the app is on the pro plan, with no end date")
+    made = make_audit(app, AUDIT_PRO, app.state["entity_id"])
+    text = publish(app, made)
+    word_copy(app, made, AUDIT_PRO, "pro")
+    for line in PERSONAL_LINES:
+        if re.sub(r"\s+", "", line) in text:
+            raise Failed(f"the Professional report's PDF still says {line!r}")
+    ok("pro key: the final PDF has no free-licence line")
 
 
 def runtime(app, args):
@@ -468,6 +511,7 @@ STEPS = {
     "audit": audit,
     "pdf": pdf,
     "word": word,
+    "pro": pro,
     "runtime": runtime,
     "ai-on": ai_on,
     "docx": docx,

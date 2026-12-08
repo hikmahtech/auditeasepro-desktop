@@ -70,6 +70,7 @@ jobs:
         shell: pwsh
         env:
           AEP_SMOKE_KEY: ${{ secrets.AEP_SMOKE_KEY }}
+          AEP_SMOKE_PRO_KEY: ${{ secrets.AEP_SMOKE_PRO_KEY }}
         run: ./smoke/smoke.ps1 -Current C:\smoke\download\current -Previous C:\smoke\download\previous
 
       - name: Keep the logs
