@@ -39,9 +39,9 @@ jobs:
     steps:
       - name: Download the installers
         run: |
-          gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p '*-setup.exe' -p '*-setup.exe.sha256' -D installers/current
+          gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p '*-*-setup.exe' -p '*-setup.exe.sha256' -D installers/current
           if [ -n "$PREVIOUS" ]; then
-            gh release download "$PREVIOUS" -R "$GITHUB_REPOSITORY" -p '*-setup.exe' -p '*-setup.exe.sha256' -D installers/previous
+            gh release download "$PREVIOUS" -R "$GITHUB_REPOSITORY" -p '*-*-setup.exe' -p '*-setup.exe.sha256' -D installers/previous
           fi
           ls -lR installers
 
